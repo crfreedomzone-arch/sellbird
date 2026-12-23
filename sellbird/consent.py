@@ -112,7 +112,7 @@ _STOP_PHRASES_FOLDED = frozenset(_fold(p) for p in STOP_PHRASES)
 # are opt-outs; "Stop by our office" and "baja la temperatura" are not.
 _STOP_TAILS = frozenset(_fold(t) for t in (
     "", "please", "pls", "plz", "now", "ahora", "ya", "thanks", "thank you", "gracias",
-    "por favor", "por favor ya", "ya no", "no more", "no more texts", "no more messages",
+    "por favor", "por favor ya", "ya no", "ayuda", "help", "no more", "no more texts", "no more messages",
     "no more calls", "no mas", "no mas mensajes", "no mas llamadas",
 ))
 
