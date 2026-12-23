@@ -1528,6 +1528,57 @@ async def reject_text(text_id: str):
 # ── Leads that came to you (sellbird.leads) ──
 
 
+RADAR_OUTCOMES = {
+    "called_answered": ("called_answered", False),
+    "called_no_answer": ("called_no_answer", False),
+    "scheduled": ("scheduled", False),
+    "converted": ("converted", True),
+    "closed": ("closed", False),
+}
+
+
+@app.get("/api/radar")
+async def get_radar():
+    """Lead Radar: the call list, every reading, and the counts. Read only: it calls nobody."""
+    from sellbird import lead_radar
+    try:
+        state = _state()
+        await state.init_db()
+        rows = await state.radar_list(limit=500)
+        queue = await lead_radar.call_list(state)
+        counts = {"total": len(rows), "to_call": len(queue)}
+        for key in ("new", "follow_up", "manual_review", "blocked", "closed_no_interest",
+                    "called_answered", "called_no_answer", "scheduled", "converted", "closed"):
+            counts[key] = sum(1 for r in rows if r["status"] == key)
+        return {"queue": queue, "rows": rows, "counts": counts,
+                "metrics": await lead_radar.metrics(state),
+                "rule": "Call people on the list yourself. Nothing is dialled or sent from here."}
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@app.post("/api/radar/{lead_id}/outcome")
+async def radar_outcome(lead_id: str, request: Request):
+    """Record what happened on a call: {"outcome": "called_answered" | "called_no_answer" |
+    "scheduled" | "converted" | "closed", "notes": "...", "next_call_at": "ISO time"}."""
+    body = await request.json()
+    outcome = str(body.get("outcome", "")).strip()
+    if outcome not in RADAR_OUTCOMES:
+        return _refuse("Choose one of: " + ", ".join(RADAR_OUTCOMES) + ".", 400)
+    status_, converted = RADAR_OUTCOMES[outcome]
+    state = _state()
+    await state.init_db()
+    result = await state.radar_set_outcome(lead_id, status=status_, notes=str(body.get("notes", "") or ""),
+                                           next_call_at=str(body.get("next_call_at", "") or ""),
+                                           converted=converted)
+    if result == "missing":
+        return _refuse("No such lead.", 404)
+    if result == "final":
+        return _refuse("This lead is already converted or closed; it does not change.", 409)
+    await state.log_action("radar_outcome", "user", {"lead_id": lead_id, "outcome": outcome})
+    return {"success": True, "lead_id": lead_id, "status": status_}
+
+
 @app.get("/api/leads")
 async def get_leads():
     """Every lead, newest first, with what they sent and how the answer

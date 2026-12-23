@@ -149,6 +149,11 @@ def _norm(value: str | None) -> str:
 # the schema version stored in PRAGMA user_version. Never edit or reorder
 # released migrations — append new ones.
 
+# Lead Radar: a row that reached one of these is not changed again.
+RADAR_FINAL = ("converted", "closed")
+# Outcomes that mean a call was actually attempted (the first one starts the clock).
+RADAR_CALLED = ("called_answered", "called_no_answer")
+
 MIGRATIONS: list[str] = [
     # ── v1: base schema (idempotent, so pre-migration DBs adopt cleanly) ──
     """
@@ -678,6 +683,18 @@ MIGRATIONS: list[str] = [
       status TEXT DEFAULT 'pending_review', drafted_by TEXT DEFAULT 'you', posted_url TEXT DEFAULT '',
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, approved_at TIMESTAMP, posted_at TIMESTAMP);
     CREATE INDEX IF NOT EXISTS idx_social_posts_status ON social_posts(status, created_at);
+    """,
+    # Lead Radar: one row per reply that showed interest (or needs a human to read it).
+    # The person stays in prospects; this table holds the reply, its reading and the call
+    # outcomes. dedup_key stops the same reply being recorded twice.
+    """
+    CREATE TABLE IF NOT EXISTS radar_leads (id TEXT PRIMARY KEY, dedup_key TEXT UNIQUE NOT NULL,
+      prospect_id TEXT DEFAULT '', phone TEXT NOT NULL, channel TEXT DEFAULT 'sms',
+      message TEXT NOT NULL, priority INTEGER NOT NULL, label TEXT NOT NULL, reason TEXT DEFAULT '',
+      opt_out INTEGER DEFAULT 0, received_at TIMESTAMP NOT NULL, status TEXT DEFAULT 'new',
+      first_contact_at TIMESTAMP, last_contact_at TIMESTAMP, next_call_at TIMESTAMP, notes TEXT DEFAULT '',
+      converted INTEGER DEFAULT 0, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+    CREATE INDEX IF NOT EXISTS idx_radar_queue ON radar_leads(status, priority, received_at);
     """,
 ]
 
@@ -1280,6 +1297,55 @@ class StateManager:
                 return (await cursor.fetchone())[0]
 
     # ── Social playbooks and post drafts (sellbird.social) ──
+
+    # ── Lead Radar: replies that showed interest, and what happened on the call ──
+
+    async def radar_record(self, *, dedup_key: str, phone: str, prospect_id: str, channel: str,
+                           message: str, priority: int, label: str, reason: str, opt_out: bool,
+                           received_at: str, status: str = "new") -> str | None:
+        """Record one reading. Returns the new id, or None when this reply was already recorded."""
+        lead_id = _new_id()
+        async with self._connect() as db:
+            cursor = await db.execute(
+                "INSERT OR IGNORE INTO radar_leads (id, dedup_key, prospect_id, phone, channel, message, "
+                "priority, label, reason, opt_out, received_at, status, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (lead_id, dedup_key, prospect_id or "", phone, channel or "sms", message[:1600],
+                 int(priority), label, reason[:300], 1 if opt_out else 0, received_at, status,
+                 _utcnow().isoformat()))
+            await db.commit()
+            return lead_id if cursor.rowcount else None
+
+    async def radar_list(self, limit: int = 200) -> list[dict]:
+        """Every Lead Radar row, most urgent first, then the longest wait."""
+        async with self._connect() as db:
+            db.row_factory = aiosqlite.Row
+            async with db.execute(
+                    "SELECT * FROM radar_leads ORDER BY priority ASC, received_at ASC LIMIT ?",
+                    (int(limit),)) as cursor:
+                return [dict(r) for r in await cursor.fetchall()]
+
+    async def radar_set_outcome(self, lead_id: str, *, status: str, notes: str = "",
+                                next_call_at: str = "", converted: bool = False) -> str:
+        """Record what happened on a call. Returns "ok", "missing" (no such row) or
+        "final" (the row is already converted or closed and does not change)."""
+        async with self._connect() as db:
+            async with db.execute("SELECT status FROM radar_leads WHERE id = ?", (lead_id,)) as cursor:
+                row = await cursor.fetchone()
+            if row is None:
+                return "missing"
+            if row[0] in RADAR_FINAL:
+                return "final"
+            cursor = await db.execute(
+                "UPDATE radar_leads SET status = ?, last_contact_at = ?, next_call_at = ?, "
+                "first_contact_at = CASE WHEN ? AND first_contact_at IS NULL THEN ? ELSE first_contact_at END, "
+                "notes = CASE WHEN ? = '' THEN notes ELSE ? END, converted = ?, updated_at = ? "
+                "WHERE id = ?",
+                (status, _utcnow().isoformat(), next_call_at or None,
+                 1 if status in RADAR_CALLED else 0, _utcnow().isoformat(),
+                 notes[:500], notes[:500], 1 if converted else 0, _utcnow().isoformat(), lead_id))
+            await db.commit()
+            return "ok" if cursor.rowcount else "missing"
 
     async def active_social_playbooks(self) -> set[str]:
         async with self._connect() as db:

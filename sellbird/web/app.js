@@ -4312,6 +4312,7 @@ async function loadLeads() {
   const el = document.getElementById('leads-body');
   if (!el) return;
   const d = await api('/api/leads');
+  const radar = await api('/api/radar');
   if (!d) { el.innerHTML = offlineState(); return; }
   if (d.error) { el.innerHTML = emptyState(icon('alert'), 'Couldn\'t read your leads', escHtml(d.error)); return; }
   navCount('nav-leads', d.needs_you || 0);
@@ -4349,9 +4350,49 @@ async function loadLeads() {
   const rules = '<p class="ask">' + (d.draft_answers ? 'Sellbird drafts a first answer to each lead, up to ' + (d.max_drafts_per_day || 0) + ' a day' : 'First answers are left to you or your agent') +
       (d.answers_wait_for_approval ? ', and every one waits for you, even on autopilot.' : ', following your sending mode.') +
       ' Sellbird hosts no forms and needs no public address.</p>';
-  el.innerHTML = '<div class="secs one">' + (ready ? openSec + setup : setup + openSec) + addForm +
+  el.innerHTML = '<div class="secs one">' + radarSectionHtml(radar) + (ready ? openSec + setup : setup + openSec) + addForm +
     (rest.length ? '<section class="sec"><h2>Earlier <span class="h-right">' + rest.length + '</span></h2><div class="w">' + rest.map(leadRow).join('') + '</div></section>' : '') +
     '</div>' + rules;
+}
+
+// Lead Radar: people who showed interest in ACA, to call yourself. Lists them and
+// records what happened. It dials and sends nothing.
+function radarHeadline(priority) {
+  return priority === 1
+    ? 'LLAMAR A ESTA PERSONA: HA MANIFESTADO INTERÉS EN ACA.'
+    : 'LLAMAR A ESTA PERSONA: PREGUNTA POR LOS PLANES.';
+}
+
+function radarSectionHtml(r) {
+  if (!r || r.error) return '';
+  const queue = r.queue || [];
+  const rows = queue.map(x =>
+    '<div class="row"><div class="grow">' +
+      '<p class="t">' + escHtml(radarHeadline(x.priority)) + '</p>' +
+      '<p class="s">' + escHtml(x.phone) + ' · ' + escHtml(x.channel || 'sms') + ' · ' + escHtml(x.received_at || '') + '</p>' +
+      '<p class="s">“' + escHtml(x.message) + '”</p>' +
+      '<p class="s">' + escHtml(x.reason || '') + '</p>' +
+    '</div><div>' +
+      '<button class="btn btn-primary btn-sm" onclick="radarOutcome(' + jsq(x.id) + ', \'called_answered\')">Answered</button> ' +
+      '<button class="btn btn-secondary btn-sm" onclick="radarOutcome(' + jsq(x.id) + ', \'called_no_answer\')">No answer</button> ' +
+      '<button class="btn btn-ghost btn-sm" onclick="radarOutcome(' + jsq(x.id) + ', \'closed\')">Close</button>' +
+    '</div></div>').join('');
+  const m = r.metrics || {};
+  const first = m.minutes_to_first_call == null ? 'no calls yet' : Math.round(m.minutes_to_first_call) + ' min';
+  const stats = '<p class="s">Interested: ' + (m.interested || 0) + ' · Stale (over 1 h): ' + (m.stale || 0) +
+    ' · Time to first call: ' + first + ' · Answered: ' + (m.answer_rate || 0) + '% · Converted: ' +
+    (m.conversion_rate || 0) + '%</p>';
+  return '<section class="sec" id="radar"><h2>Call list <span class="h-right">' + queue.length + '</span></h2><div class="w">' +
+    stats +
+    (rows || '<div class="row"><div class="grow"><p class="t">No one to call right now</p></div></div>') +
+    '<p class="w-f">You make the calls. Sellbird only lists them and records what happened; nothing is dialled or sent from here.</p>' +
+    '</div></section>';
+}
+
+async function radarOutcome(id, outcome) {
+  const res = await api('/api/radar/' + encodeURIComponent(id) + '/outcome',
+    {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({outcome: outcome})});
+  if (res && res.success) loadLeads();
 }
 
 // Inbound as steps a person can follow: an inbox Sellbird reads, your form's
