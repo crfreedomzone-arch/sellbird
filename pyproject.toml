@@ -37,6 +37,10 @@ dependencies = [
     "fastapi>=0.115,<1",
     "uvicorn>=0.34,<1",
     "mcp>=2.3,<3",
+    # Reads the agency's consumer spreadsheets (read-only). See docs/consumer-crm.md.
+    "openpyxl>=3.1,<4",
+    # Verifies Ed25519 webhook signatures (sellbird/telnyx_sms.py).
+    "cryptography>=42,<52",
 ]
 
 [project.optional-dependencies]

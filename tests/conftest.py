@@ -8,7 +8,9 @@ and ``@pytest.mark.real_claude_cli`` tests use the real installed CLI. This
 lives in tests/ only; the shipped package has no way to skip the check.
 """
 
+import contextlib
 import os
+from pathlib import Path
 
 # An exported SELLBIRD_HOME (manual checks) must not move the home that
 # sellbird.paths resolves at import, so drop it before any sellbird import.
@@ -18,13 +20,54 @@ os.environ.pop("SELLBIRD_HOME", None)
 import pytest  # noqa: E402
 
 from sellbird import claude_runtime  # noqa: E402
+import sellbird.state as _state_mod  # noqa: E402
+import sellbird.storage as _storage_mod  # noqa: E402
 
 FAKE_HELP = "\n".join(f"  {flag} <value>   test" for flag in claude_runtime.REQUIRED_FLAGS)
+
+# The real database, captured before any test can redirect it. Tests must
+# never open it: the guard below refuses, and the autouse fixture below
+# points every default at a temporary file.
+LIVE_DB = Path(_state_mod.DB_PATH).resolve()
+
+
+def _same_file(locator) -> bool:
+    try:
+        return Path(str(locator)).resolve() == LIVE_DB
+    except (OSError, ValueError):
+        return False
+
+
+_original_connect = _storage_mod.connect
+
+
+@contextlib.asynccontextmanager
+async def _guarded_connect(locator, **kwargs):
+    if _same_file(locator):
+        raise RuntimeError(
+            "a test tried to open the live Sellbird database; "
+            "use a temporary path (see the _isolated_database fixture)")
+    async with _original_connect(locator, **kwargs) as db:
+        yield db
+
+
+_storage_mod.connect = _guarded_connect
 
 
 def pytest_configure(config):
     config.addinivalue_line(
         "markers", "real_claude_cli: runs the installed Claude CLI (no stand-in)")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_database(tmp_path_factory, monkeypatch):
+    """Every default database path points at a temporary file for each test."""
+    import sellbird.dashboard as dash
+
+    db = tmp_path_factory.mktemp("db") / "sellbird.db"
+    monkeypatch.setattr(_state_mod, "DB_PATH", db)
+    monkeypatch.setattr(dash, "DB_PATH", db)
+    yield
 
 
 @pytest.fixture(autouse=True)

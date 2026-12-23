@@ -453,11 +453,15 @@ class DashboardGuard:
     request, and the security headers to every response."""
 
     def __init__(self, app, store: TokenStore, agent_store: TokenStore | None = None,
-                 panes: PaneSessions | None = None):
+                 panes: PaneSessions | None = None, shell_navigation: frozenset = frozenset()):
         self.app = app
         self.store = store
         self.agent_store = agent_store
         self.panes = panes
+        # Extra static pages a top-level document navigation may open even when the
+        # browser says it came from another site. Empty in production: only "/" is
+        # exempt. The CRM demo names its one page here (see sellbird.crm_demo).
+        self.shell_navigation = frozenset(shell_navigation)
 
     def _same_tokens_message(self) -> str:
         return (f"The agent token ({self.agent_store.path}) is the same as the dashboard "
@@ -526,7 +530,7 @@ class DashboardGuard:
 
         # 2. Browser provenance.
         public = is_public_path(method, path)
-        navigation = (method in ("GET", "HEAD") and path == "/"
+        navigation = (method in ("GET", "HEAD") and (path == "/" or path in self.shell_navigation)
                       and headers.get("sec-fetch-mode", [""])[0] == "navigate"
                       and headers.get("sec-fetch-dest", [""])[0] == "document")
         origins = headers.get("origin", [])

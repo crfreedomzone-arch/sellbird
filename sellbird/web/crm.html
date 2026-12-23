@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sellbird · CRM de consumidores</title>
+<script src="/static/auth.js"></script>
+<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/crm.css">
+<link rel="icon" href="/static/sellbird-mark.svg" type="image/svg+xml">
+</head>
+<body>
+<header class="crm-top">
+  <div class="crm-brand"><img src="/static/sellbird-mark.svg" alt="" width="22" height="22"> Sellbird <span>CRM de consumidores</span></div>
+  <div class="crm-banner" id="banner">Sin envíos. No hay proveedor SMS conectado: aprobar una campaña no envía nada.</div>
+</header>
+<div class="crm-shell">
+  <nav class="crm-nav" aria-label="Secciones">
+    <a href="#leads" data-view="leads">LEADS TRABAJABLES</a>
+    <a href="#indicadores" data-view="indicadores">Indicadores</a>
+    <a href="#contactos" data-view="contactos">Contactos</a>
+    <a href="#segmentos" data-view="segmentos">Segmentos ACA y Medicare</a>
+    <a href="#campanas" data-view="campanas">Campañas SMS</a>
+    <a href="#aprobaciones" data-view="aprobaciones">Aprobaciones</a>
+    <a href="#mensajes" data-view="mensajes">Mensajes y respuestas</a>
+    <a href="#prospectos" data-view="prospectos">Prospectos interesados</a>
+    <a href="#tareas" data-view="tareas">Tareas y citas</a>
+    <a href="#comercial" data-view="comercial">Segmentos comerciales</a>
+    <a href="#plantillas" data-view="plantillas">Plantillas SMS</a>
+    <a href="#nutricion" data-view="nutricion">Nutrición de leads</a>
+  </nav>
+  <main class="crm-main" id="view" aria-live="polite"></main>
+</div>
+<div class="crm-toast" id="toast" role="status"></div>
+<script src="/static/crm.js"></script>
+</body>
+</html>

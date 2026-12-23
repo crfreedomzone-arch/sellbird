@@ -65,11 +65,23 @@ class ProductConfig(BaseModel):
     offer: OfferConfig = OfferConfig()
 
 
+CONSUMER_ICP_MODEL = "consumer"
+BUSINESS_ICP_MODEL = "business"
+
+
 class ICPConfig(BaseModel):
-    industries: list[str]
-    company_size: str
-    titles: list[str]
-    geography: list[str]
+    # business (default): the company ICP below. consumer: individuals in
+    # the lines listed in `lines`, and the company fields are ignored, so
+    # business discovery never runs for them.
+    model: str = BUSINESS_ICP_MODEL
+    lines: list[str] = []                 # business line keys, consumer model only
+    # Two-letter state codes the agency is licensed in. Empty = unknown, so
+    # every record is "out of market" until the licence is confirmed.
+    licensed_states: list[str] = []
+    industries: list[str] = []
+    company_size: str = ""
+    titles: list[str] = []
+    geography: list[str] = []
     # Role keywords that indicate a company is in-market right now (a company
     # hiring a "Head of Growth" is buying growth tooling). Empty → falls back
     # to `titles`. Used for careers-page scanning and job-board discovery.
@@ -905,6 +917,80 @@ class WebhookConfig(BaseModel):
     events: list[str] = []
 
 
+class BusinessLineConfig(BaseModel):
+    """A line of business the agency sells. Each one keeps its own pipeline.
+
+    Individual (consumer) lines are inbound only: Sellbird never starts
+    contact with a consumer, so outbound_allowed must stay false for them.
+    """
+
+    key: str
+    label: str
+    customer: str = "individual"          # individual | business
+    direction: str = "inbound_only"       # inbound_only | outbound_allowed
+    outbound_allowed: bool = False
+    priority: str = "normal"              # normal | high (e.g. ACA during open enrollment)
+    active: bool = True
+    # Facts this line needs before quoting, and their values from real
+    # insurer/plan data. Empty values are reported as missing, never invented.
+    fields: list[str] = []
+    data: dict[str, str] = {}
+
+    @model_validator(mode="after")
+    def _data_matches_fields(self):
+        if not self.fields and self.key in LINE_FIELDS:
+            self.fields = list(LINE_FIELDS[self.key])
+        unknown = set(self.data) - set(self.fields)
+        if unknown:
+            raise ValueError(
+                f"business line '{self.key}': unknown data fields {sorted(unknown)}")
+        return self
+
+    def missing_fields(self) -> list[str]:
+        """Fields with no real value yet, in order."""
+        return [f for f in self.fields if not str(self.data.get(f, "")).strip()]
+
+    @field_validator("key")
+    @classmethod
+    def _key_shape(cls, v: str) -> str:
+        v = v.strip().lower()
+        if not v or not all(c.isalnum() or c == "_" for c in v):
+            raise ValueError("business line key must be letters, digits or underscores")
+        return v
+
+    @model_validator(mode="after")
+    def _consumer_lines_are_inbound_only(self):
+        if self.customer == "individual" and (self.outbound_allowed or self.direction != "inbound_only"):
+            raise ValueError(
+                f"business line '{self.key}': individual customers are inbound only; "
+                "cold outreach to consumers is not allowed"
+            )
+        return self
+
+
+# The facts each line needs before anyone can quote it. Values are loaded
+# from real insurer and plan information in `data`; Sellbird never invents
+# them, so an unfilled field stays empty and is reported as missing.
+LINE_FIELDS = {
+    "aca": ["premium", "deductible", "copays", "out_of_pocket_max", "network", "drugs"],
+    "medicare_advantage": ["premium", "deductibles", "copays", "network", "drugs", "extra_benefits"],
+    "medicare_supplement": ["company", "supplement_type", "premium", "coverage"],
+    "medicare_complementary": ["product_type", "premium", "benefits", "conditions"],
+}
+
+
+DEFAULT_BUSINESS_LINES = [
+    BusinessLineConfig(key="aca", label="ACA individual y familiar", fields=LINE_FIELDS["aca"]),
+    BusinessLineConfig(key="medicare_advantage", label="Medicare Advantage",
+                       fields=LINE_FIELDS["medicare_advantage"]),
+    BusinessLineConfig(key="medicare_supplement", label="Medicare Supplement",
+                       fields=LINE_FIELDS["medicare_supplement"]),
+    BusinessLineConfig(key="medicare_complementary",
+                       label="Otros productos complementarios de Medicare",
+                       fields=LINE_FIELDS["medicare_complementary"]),
+]
+
+
 class SellbirdConfig(BaseModel):
     persona: PersonaConfig
     product: ProductConfig
@@ -919,6 +1005,27 @@ class SellbirdConfig(BaseModel):
     texting: TextingConfig = TextingConfig()
     inbound: InboundConfig = InboundConfig()
     mentions: MentionsConfig = MentionsConfig()
+    business_lines: list[BusinessLineConfig] = Field(default_factory=lambda: list(DEFAULT_BUSINESS_LINES))
+
+    @model_validator(mode="after")
+    def _consumer_icp_matches_lines(self):
+        icp = self.icp
+        if icp.model not in (BUSINESS_ICP_MODEL, CONSUMER_ICP_MODEL):
+            raise ValueError(f"icp.model must be 'business' or 'consumer', not {icp.model!r}")
+        if icp.model == CONSUMER_ICP_MODEL:
+            known = {line.key: line for line in self.business_lines}
+            if not icp.lines:
+                raise ValueError("icp.lines must list the business lines for a consumer ICP")
+            for key in icp.lines:
+                line = known.get(key)
+                if line is None:
+                    raise ValueError(f"icp.lines names {key!r}, which is not a business line")
+                if not line.active:
+                    raise ValueError(f"icp.lines names {key!r}, which is switched off")
+            for code in icp.licensed_states:
+                if not (len(code) == 2 and code.isalpha() and code.isupper()):
+                    raise ValueError(f"icp.licensed_states: {code!r} is not a two-letter state code")
+        return self
     # The file it was loaded from, so a running Sellbird can re-read the
     # sending mode from that same file (refresh_sending_mode).
     _source_path: str | None = PrivateAttr(default=None)

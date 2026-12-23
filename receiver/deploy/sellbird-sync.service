@@ -1,0 +1,37 @@
+# systemd unit for the HP sync server. PREPARED, NOT INSTALLED.
+# Install path on the HP: /etc/systemd/system/sellbird-sync.service
+# Install and start only after the owner's explicit authorization (13.28).
+#
+# The server listens only on the Tailscale address (run_sync.py refuses any other).
+# The token lives in /home/sellbird/.config/sellbird/sync.env (mode 600), never here.
+
+[Unit]
+Description=Sellbird HP sync server (internal, Tailscale only)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+# A bad configuration exits at once; do not restart in a tight loop.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=sellbird
+Group=sellbird
+WorkingDirectory=/srv/homelab/sellbird/receiver/staging
+EnvironmentFile=/home/sellbird/.config/sellbird/sync.env
+ExecStart=/srv/homelab/sellbird/receiver/staging/.venv/bin/python run_sync.py
+Restart=on-failure
+RestartSec=5
+# Configuration errors exit with status 78 (EX_CONFIG); restarting will not fix them.
+# Any other exit, including an unhandled exception (status 1), is restarted.
+RestartPreventExitStatus=78
+
+# Hardening. The queue directory must be writable: SQLite WAL needs it.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/homelab/databases/eztexting
+
+[Install]
+WantedBy=multi-user.target

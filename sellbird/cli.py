@@ -1219,6 +1219,18 @@ def cmd_leads(args):
     print()
 
 
+def cmd_review_texts(args):
+    """Read-only: inbound texts from numbers Sellbird could not recognise, kept for a person to decide."""
+    from sellbird import inbound_review
+    from sellbird.state import StateManager
+
+    state = StateManager()
+    rows = inbound_review.list_review(str(state.db_path), since=args.since, until=args.until,
+                                      only_possible_stop=args.stop, limit=args.limit)
+    print()
+    print(inbound_review.format_rows(rows))
+
+
 def cmd_mentions(args):
     """Brand mentions: list what was found, watch a term, or check now."""
     from sellbird import mentions
@@ -1321,6 +1333,103 @@ def cmd_recommended(args):
     if recommended.DISCLOSURE:
         print(f"\n  {recommended.DISCLOSURE}")
     print()
+
+
+def _parse_mapping(text: str) -> dict:
+    """'full_name=Nombre,phone=Telefono' -> {'full_name': 'Nombre', 'phone': 'Telefono'}."""
+    mapping = {}
+    for part in (text or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "=" not in part:
+            raise SystemExit(f"--map needs field=Column pairs, got {part!r}")
+        field, column = part.split("=", 1)
+        mapping[field.strip()] = column.strip()
+    return mapping
+
+
+def cmd_campaigns(args):
+    """SMS campaigns with manual approval. See sellbird/campaign_cli.py."""
+    from sellbird.campaign_cli import cmd_campaigns as run
+
+    run(args)
+
+
+def cmd_consumers(args):
+    """The consumer CRM's import and audit. Nothing is written unless asked:
+    'import' is a dry run by default; '--stage' writes staging only;
+    'commit' and 'revert' change consumer records, one batch at a time."""
+    import asyncio
+    from pathlib import Path
+
+    from sellbird import consumer_import as I
+    from sellbird import consumers as C
+    from sellbird.config import load_config
+    from sellbird.state import StateManager
+
+    def show(report: dict) -> None:
+        print(f"\n  File: {report.get('file', '')}  sheet: {report.get('sheet', '')}")
+        print(f"  Rows read: {report.get('rows_read', 0)}  accepted: {report.get('accepted', 0)}  "
+              f"refused: {report.get('refused', 0)}")
+        for reason, n in sorted((report.get("refusal_reasons") or {}).items()):
+            print(f"    refused ({n}): {reason}")
+        print(f"  Possible duplicates by phone: {report.get('possible_duplicates_by_phone', 0)}  "
+              f"by name and phone: {report.get('possible_duplicates_by_name_and_phone', 0)}")
+        print("  Interest taken from the source: 0 (every record starts UNKNOWN)\n")
+
+    if args.action == "import":
+        if not args.file or not args.sheet or not args.map:
+            raise SystemExit("import needs a file, --sheet and --map")
+        path = Path(args.file).expanduser()
+        mapping = _parse_mapping(args.map)
+        if not args.stage:
+            from sellbird.consumer_sources import SourceRefused
+            try:
+                report = I.preview_import(path, args.sheet, mapping, role=args.role)
+            except (SourceRefused, I.ImportError_, I.MappingError) as exc:
+                print(f"\n  Refused: {exc}\n")
+                sys.exit(1)
+            show(report)
+            print("  Dry run: nothing was written. Add --stage to write the staging area only.\n")
+            return
+
+        async def _stage():
+            state = StateManager()
+            await state.init_db()
+            return await I.stage_import(state, path, args.sheet, mapping, role=args.role)
+
+        result = asyncio.run(_stage())
+        print(f"\n  Staged batch {result['batch_id']}: {result['accepted']} accepted, "
+              f"{result['refused']} refused. Nothing is in the CRM yet.")
+        print(f"  To commit: sellbird consumers commit {result['batch_id']}\n")
+        return
+
+    async def _run():
+        state = StateManager()
+        await state.init_db()
+        config = load_config()
+        if args.action == "commit":
+            if not args.batch:
+                raise SystemExit("commit needs a batch id")
+            written = await I.commit_import(state, config, args.batch)
+            print(f"\n  Committed batch {args.batch}: {written} records written, each with its source row.\n")
+        elif args.action == "revert":
+            if not args.batch or not args.by:
+                raise SystemExit("revert needs a batch id and --by NAME")
+            withdrawn = await I.revert_import(state, args.batch, by=args.by)
+            print(f"\n  Reverted batch {args.batch}: {withdrawn} records withdrawn. None deleted.\n")
+        elif args.action == "audit":
+            report = await C.audit(state, config)
+            for key, value in report.items():
+                print(f"  {key}: {value}")
+            print()
+
+    try:
+        asyncio.run(_run())
+    except (I.ImportError_, I.MappingError, C.ConsumerError) as exc:
+        print(f"\n  Refused: {exc}\n")
+        sys.exit(1)
 
 
 def main():
@@ -1543,6 +1652,42 @@ def main():
     sub.add_argument("--dry-run", action="store_true", help="Count what would be added; change nothing")
     sub.set_defaults(func=cmd_import)
 
+    sub = subparsers.add_parser(
+        "consumers",
+        help="Consumer CRM: import (dry run by default), commit, revert, audit",
+    )
+    sub.add_argument("action", choices=["import", "commit", "revert", "audit"])
+    sub.add_argument("file", nargs="?", default="", help="import: the source spreadsheet")
+    sub.add_argument("--sheet", default="", help="import: the sheet to read")
+    sub.add_argument("--map", default="", help="import: field=Column pairs, e.g. full_name=Nombre,phone=Telefono,source_date=Fecha,channel=Canal")
+    sub.add_argument("--role", default="original", choices=["original", "copy"])
+    sub.add_argument("--stage", action="store_true", help="import: write the staging area (still no consumers)")
+    sub.add_argument("--batch", default="", help="commit/revert: the batch id")
+    sub.add_argument("--by", default="", help="revert: the person reverting the import")
+    sub.set_defaults(func=cmd_consumers)
+
+    sub = subparsers.add_parser(
+        "campaigns",
+        help="SMS campaigns with manual approval: prepare, preview, approve. Sends nothing.",
+    )
+    sub.add_argument("campaign_action", choices=["list", "new", "show", "body", "audience", "submit",
+                                                 "review", "approve", "reject", "cancel", "send", "resume",
+                                                 "inbound", "delivery"])
+    sub.add_argument("id", nargs="?", default="", help="The campaign id (or the message id for delivery)")
+    sub.add_argument("--name", default="")
+    sub.add_argument("--line", default="")
+    sub.add_argument("--objective", default="")
+    sub.add_argument("--body", default="", help="The exact SMS text")
+    sub.add_argument("--relation", default="", help="audience: comma-separated relations, e.g. client,prospect")
+    sub.add_argument("--state", default="", help="audience: comma-separated verified states")
+    sub.add_argument("--by", default="", help="The named person making the change")
+    sub.add_argument("--reason", default="")
+    sub.add_argument("--phone", default="", help="inbound: the number that replied")
+    sub.add_argument("--text", default="", help="inbound: the reply text")
+    sub.add_argument("--status", default="", choices=["", "delivered", "failed"])
+    sub.add_argument("--detail", default="")
+    sub.set_defaults(func=cmd_campaigns)
+
     sub = subparsers.add_parser("leads", help="Leads that came to you; 'leads add' records one (emails nobody)")
     sub.add_argument("lead_action", nargs="?", default="list", choices=["list", "add"])
     sub.add_argument("--email", default="")
@@ -1554,6 +1699,13 @@ def main():
     sub.add_argument("--source", default="form", choices=["form", "call", "text", "mention", "referral", "other"])
     sub.add_argument("--limit", type=int, default=50)
     sub.set_defaults(func=cmd_leads)
+
+    sub = subparsers.add_parser("review-texts", help="Read-only: inbound texts from unrecognised numbers, kept for review (never a block)")
+    sub.add_argument("--since", default="", help="First day to show, YYYY-MM-DD")
+    sub.add_argument("--until", default="", help="Last day to show, YYYY-MM-DD")
+    sub.add_argument("--stop", action="store_true", help="Only possible STOP messages")
+    sub.add_argument("--limit", type=int, default=200)
+    sub.set_defaults(func=cmd_review_texts)
 
     sub = subparsers.add_parser("mentions", help="Brand mentions: what was found; 'watch TERM' adds a term; 'check' searches now")
     sub.add_argument("mention_action", nargs="?", default="list", choices=["list", "watch", "check"])

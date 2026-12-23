@@ -26,7 +26,19 @@ TIMEOUT_SECONDS = 15.0
 
 
 class TwilioError(Exception):
-    """Twilio refused, or could not be reached. The message is safe to show."""
+    """Twilio refused, or could not be reached. The message is safe to show.
+
+    ``definitive`` is True only when Twilio clearly did not send the text (a 400, 401,
+    403, 404 or 422 answer). Anything else is ambiguous: the text may have gone out,
+    and the caller must not resend it automatically."""
+
+    def __init__(self, message: str, *, definitive: bool = False):
+        super().__init__(message)
+        self.definitive = definitive
+
+
+DEFINITIVE_STATUSES = frozenset({400, 401, 403, 404, 422})
+MAX_PAGES = 100
 
 
 class TwilioClient:
@@ -49,7 +61,8 @@ class TwilioClient:
 
     async def _request(self, method: str, path: str, **kwargs) -> dict:
         import httpx
-        url = f"{API}/Accounts/{self.account_sid}/{path}"
+        # A path that starts with "/" is an absolute next_page_uri from Twilio.
+        url = f"https://api.twilio.com{path}" if path.startswith("/") else f"{API}/Accounts/{self.account_sid}/{path}"
         try:
             if self._http is not None:
                 response = await self._http.request(method, url, auth=self._auth, **kwargs)
@@ -57,14 +70,16 @@ class TwilioClient:
                 async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as client:
                     response = await client.request(method, url, auth=self._auth, **kwargs)
         except Exception as e:
-            raise TwilioError(f"Twilio could not be reached ({type(e).__name__})")
+            # A timeout or dropped connection after the request left: ambiguous.
+            raise TwilioError(f"Twilio could not be reached ({type(e).__name__})", definitive=False)
         try:
             data = response.json()
         except ValueError:
             data = {}
         if response.status_code >= 400:
             detail = str(data.get("message") or "").strip() if isinstance(data, dict) else ""
-            raise TwilioError(f"Twilio answered {response.status_code}" + (f": {detail}" if detail else ""))
+            raise TwilioError(f"Twilio answered {response.status_code}" + (f": {detail}" if detail else ""),
+                              definitive=response.status_code in DEFINITIVE_STATUSES)
         return data if isinstance(data, dict) else {}
 
     async def send(self, to: str, body: str) -> dict:
@@ -78,15 +93,30 @@ class TwilioClient:
         return {"sid": str(data.get("sid") or ""), "status": str(data.get("status") or "queued")}
 
     async def inbound_since(self, since: datetime | None = None, limit: int = 50) -> list[dict]:
-        """Texts people sent to your number, oldest first: {"sid", "from", "body", "at"}."""
+        """Texts people sent to your number, oldest first: {"sid", "from", "body", "at"}.
+
+        Every page is read (``next_page_uri``). If there are more pages than
+        MAX_PAGES, it raises instead of returning a partial list: the caller then
+        does not move its poll point, so nothing is skipped."""
         params = {"PageSize": str(limit)}
         if self.from_number:
             params["To"] = self.from_number
         if since is not None:
             params["DateSent>"] = since.strftime("%Y-%m-%d")
+        messages: list[dict] = []
         data = await self._request("GET", "Messages.json", params=params)
+        for _ in range(MAX_PAGES):
+            messages.extend(data.get("messages") or [])
+            nxt = str(data.get("next_page_uri") or "")
+            if not nxt:
+                break
+            if not nxt.startswith(f"/2010-04-01/Accounts/{self.account_sid}/"):
+                raise TwilioError("Twilio returned a page outside this account; not reading further")
+            data = await self._request("GET", nxt)
+        else:
+            raise TwilioError(f"more than {MAX_PAGES} pages of inbound texts; not advancing the poll")
         out = []
-        for m in data.get("messages") or []:
+        for m in messages:
             if not str(m.get("direction") or "").startswith("inbound"):
                 continue
             try:

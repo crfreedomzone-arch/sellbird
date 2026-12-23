@@ -679,6 +679,239 @@ MIGRATIONS: list[str] = [
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, approved_at TIMESTAMP, posted_at TIMESTAMP);
     CREATE INDEX IF NOT EXISTS idx_social_posts_status ON social_posts(status, created_at);
     """,
+    # ── v24: consumers (one record per person), separate pipelines per line ──
+    # Additive only: no existing table changes. A person is one row; a
+    # person can sit in several lines, each with its own stage in
+    # consumer_lines. Nothing merges two rows automatically: a possible
+    # duplicate is only flagged, and a person decides. raw_source keeps the
+    # original row as it arrived, for traceability.
+    """
+    CREATE TABLE IF NOT EXISTS consumers (id TEXT PRIMARY KEY,
+      full_name TEXT DEFAULT '', phone TEXT DEFAULT '', email TEXT DEFAULT '',
+      state_verified TEXT DEFAULT '', zip_verified TEXT DEFAULT '',
+      location_verified_by TEXT DEFAULT '',
+      relation TEXT NOT NULL DEFAULT 'unknown',
+      interest_line TEXT NOT NULL DEFAULT 'UNKNOWN',
+      age INTEGER, age_status TEXT NOT NULL DEFAULT 'pending_verification',
+      eligibility_status TEXT NOT NULL DEFAULT 'pending_verification',
+      source_ref TEXT DEFAULT '', source_file TEXT DEFAULT '',
+      source_date TEXT DEFAULT '', channel TEXT DEFAULT '', provenance TEXT DEFAULT '',
+      request_text TEXT DEFAULT '', raw_source TEXT DEFAULT '{}',
+      do_not_contact INTEGER DEFAULT 0, possible_duplicate_of TEXT DEFAULT '',
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+    CREATE INDEX IF NOT EXISTS idx_consumers_relation ON consumers(relation, interest_line);
+    CREATE TABLE IF NOT EXISTS consumer_lines (consumer_id TEXT NOT NULL, line TEXT NOT NULL,
+      stage TEXT NOT NULL DEFAULT 'received',
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (consumer_id, line));
+    CREATE INDEX IF NOT EXISTS idx_consumer_lines_stage ON consumer_lines(line, stage);
+    CREATE TABLE IF NOT EXISTS consumer_activities (id TEXT PRIMARY KEY, consumer_id TEXT NOT NULL,
+      line TEXT DEFAULT '', kind TEXT NOT NULL, note TEXT DEFAULT '',
+      recorded_by TEXT DEFAULT 'you', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+    CREATE INDEX IF NOT EXISTS idx_consumer_activities_c ON consumer_activities(consumer_id, created_at);
+    CREATE TABLE IF NOT EXISTS consumer_quotes (id TEXT PRIMARY KEY, consumer_id TEXT NOT NULL,
+      line TEXT NOT NULL, carrier TEXT DEFAULT '', product TEXT DEFAULT '',
+      premium TEXT DEFAULT '', details TEXT DEFAULT '', recorded_by TEXT DEFAULT 'you',
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS consumer_enrollments (id TEXT PRIMARY KEY, consumer_id TEXT NOT NULL,
+      line TEXT NOT NULL, carrier TEXT DEFAULT '', status TEXT DEFAULT 'recorded',
+      effective_date TEXT DEFAULT '', recorded_by TEXT DEFAULT 'you',
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+    """,
+    # ── v25: consumer imports, staged, traceable and reversible ──
+    # Additive only. A batch is one import of one source sheet, with the
+    # file's SHA-256 recorded. import_staging keeps every row, accepted or
+    # refused, with its source row number, so nothing is lost. Records get
+    # the batch and their source sheet and row; revert marks them withdrawn,
+    # it never deletes them.
+    """
+    CREATE TABLE IF NOT EXISTS import_batches (id TEXT PRIMARY KEY,
+      file_name TEXT NOT NULL, file_sha256 TEXT NOT NULL, sheet TEXT NOT NULL,
+      rows_read INTEGER DEFAULT 0, accepted INTEGER DEFAULT 0, refused INTEGER DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'staged',
+      report_json TEXT DEFAULT '{}',
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      committed_at TIMESTAMP, reverted_at TIMESTAMP, reverted_by TEXT DEFAULT '');
+    CREATE TABLE IF NOT EXISTS import_staging (batch_id TEXT NOT NULL,
+      source_row INTEGER NOT NULL, status TEXT NOT NULL, reason TEXT DEFAULT '',
+      record_json TEXT DEFAULT '{}',
+      PRIMARY KEY (batch_id, source_row));
+    ALTER TABLE consumers ADD COLUMN source_sheet TEXT DEFAULT '';
+    ALTER TABLE consumers ADD COLUMN source_row INTEGER;
+    ALTER TABLE consumers ADD COLUMN import_batch_id TEXT DEFAULT '';
+    ALTER TABLE consumers ADD COLUMN import_status TEXT NOT NULL DEFAULT 'active';
+    CREATE INDEX IF NOT EXISTS idx_consumers_batch ON consumers(import_batch_id);
+    """,
+    # ── v26: SMS campaigns with manual approval ──
+    # Additive only. A campaign is prepared in DRAFT and can only reach
+    # SENDING through a valid approval (sellbird/campaigns.py). Recipients keep
+    # the consumer id and the original sheet and row. Approvals are kept, never
+    # edited: a change to the text or audience marks them invalidated.
+    """
+    CREATE TABLE IF NOT EXISTS sms_campaigns (id TEXT PRIMARY KEY,
+      name TEXT NOT NULL, line TEXT NOT NULL, objective TEXT DEFAULT '',
+      body TEXT DEFAULT '', body_version INTEGER NOT NULL DEFAULT 0, body_hash TEXT DEFAULT '',
+      sender TEXT DEFAULT '', criteria_json TEXT DEFAULT '{}',
+      audience_hash TEXT DEFAULT '', recipient_count INTEGER NOT NULL DEFAULT 0,
+      reviewed_audience_hash TEXT DEFAULT '', reviewed_by TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'DRAFT',
+      approval_id TEXT DEFAULT '',
+      created_by TEXT DEFAULT 'you', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      sent_at TEXT DEFAULT '', note TEXT DEFAULT '');
+    CREATE TABLE IF NOT EXISTS campaign_recipients (id TEXT PRIMARY KEY,
+      campaign_id TEXT NOT NULL REFERENCES sms_campaigns(id),
+      consumer_id TEXT NOT NULL, phone TEXT DEFAULT '',
+      source_sheet TEXT DEFAULT '', source_row INTEGER, import_batch_id TEXT DEFAULT '',
+      decision TEXT NOT NULL, reason TEXT DEFAULT '', duplicate_of TEXT DEFAULT '',
+      send_status TEXT NOT NULL DEFAULT 'not_sent',
+      created_at TEXT NOT NULL,
+      UNIQUE (campaign_id, consumer_id));
+    CREATE INDEX IF NOT EXISTS idx_campaign_recipients_c ON campaign_recipients(campaign_id);
+    CREATE TABLE IF NOT EXISTS campaign_approvals (id TEXT PRIMARY KEY,
+      campaign_id TEXT NOT NULL REFERENCES sms_campaigns(id),
+      body_version INTEGER NOT NULL, body_hash TEXT NOT NULL,
+      audience_hash TEXT NOT NULL, recipient_count INTEGER NOT NULL,
+      decision TEXT NOT NULL, approved_by TEXT NOT NULL, reason TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      invalidated_at TEXT DEFAULT '', invalidated_reason TEXT DEFAULT '');
+    CREATE TABLE IF NOT EXISTS sms_messages (id TEXT PRIMARY KEY,
+      campaign_id TEXT DEFAULT '', recipient_id TEXT DEFAULT '',
+      phone TEXT DEFAULT '', direction TEXT NOT NULL,
+      kind TEXT NOT NULL, body TEXT DEFAULT '', provider_ref TEXT DEFAULT '',
+      created_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS idx_sms_messages_c ON sms_messages(campaign_id, recipient_id);
+    CREATE TABLE IF NOT EXISTS sms_suppressions (phone TEXT PRIMARY KEY,
+      reason TEXT NOT NULL, source_message_id TEXT DEFAULT '', created_at TEXT NOT NULL);
+    """,
+    # ── v27: which list a consumer record came from (LIST_A or LIST_B) ──
+    # Additive only. This is where a record's list came from, recorded beside
+    # source_file, source_sheet and source_row. It is provenance, not an
+    # attribute of the person: it never sets state, line, eligibility or
+    # priority, and no campaign or screen filters on it (see
+    # sellbird/consumer_segments.py and docs/consumer-crm.md).
+    """
+    ALTER TABLE consumers ADD COLUMN source_segment TEXT NOT NULL DEFAULT ''
+        CHECK (source_segment IN ('', 'LIST_A', 'LIST_B'));
+    """,
+    # ── v28: coverage and need recorded by a person, and the SMS template library ──
+    # (v28 was not applied to any real database; it is still uncommitted.)
+    # Additive only. coverage_status is set by a person after talking to the
+    # person; UNKNOWN until then. Templates are drafts or approved text with a
+    # named approver. Nothing here sends anything.
+    """
+    ALTER TABLE consumers ADD COLUMN coverage_status TEXT NOT NULL DEFAULT 'UNKNOWN'
+        CHECK (coverage_status IN ('UNKNOWN', 'aca_vigente', 'otro_seguro', 'sin_seguro', 'no_sabe'));
+    ALTER TABLE consumers ADD COLUMN need_identified TEXT NOT NULL DEFAULT 'NOT_IDENTIFIED'
+        CHECK (need_identified IN ('NOT_IDENTIFIED', 'ayuda_citas', 'info_aca', 'revision_cobertura',
+                                   'proteccion_accidentes', 'hospitalizacion',
+                                   'enfermedades_especificas', 'otro'));
+    CREATE TABLE IF NOT EXISTS sms_templates (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        segment TEXT NOT NULL CHECK (segment IN ('A', 'B', 'C')),
+        variant TEXT NOT NULL DEFAULT 'A' CHECK (variant IN ('A', 'B')),
+        body TEXT NOT NULL,
+        channel TEXT NOT NULL DEFAULT 'sms' CHECK (channel IN ('sms')),
+        status TEXT NOT NULL DEFAULT 'draft'
+            CHECK (status IN ('draft', 'pending_review', 'approved', 'retired')),
+        products TEXT NOT NULL DEFAULT '',
+        approver TEXT NOT NULL DEFAULT '',
+        reviewed_at TEXT NOT NULL DEFAULT '',
+        body_sha256 TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_sms_templates_segment ON sms_templates(segment, status);
+    """,
+    # ── v29: lead nurturing. Proposals and recorded facts only; nothing is sent here. ──
+    # Steps 1 to 6 of a sequence, and the topic of each approved text. Tracks and events
+    # record what a person confirmed or what the provider reported. No "read" for SMS.
+    """
+    ALTER TABLE sms_templates ADD COLUMN step INTEGER NOT NULL DEFAULT 0
+        CHECK (step BETWEEN 0 AND 6);
+    ALTER TABLE sms_templates ADD COLUMN topic TEXT NOT NULL DEFAULT '';
+    ALTER TABLE consumers ADD COLUMN interest_topic TEXT NOT NULL DEFAULT 'NOT_IDENTIFIED';
+    ALTER TABLE consumers ADD COLUMN call_status TEXT NOT NULL DEFAULT 'none'
+        CHECK (call_status IN ('none', 'requested', 'scheduled', 'done'));
+    CREATE TABLE IF NOT EXISTS nurture_tracks (
+        consumer_id TEXT PRIMARY KEY,
+        segment TEXT NOT NULL,
+        stage INTEGER NOT NULL DEFAULT 0 CHECK (stage BETWEEN 0 AND 6),
+        status TEXT NOT NULL DEFAULT 'active'
+            CHECK (status IN ('active', 'paused', 'completed', 'stopped')),
+        unanswered INTEGER NOT NULL DEFAULT 0,
+        last_step_at TEXT NOT NULL DEFAULT '',
+        last_content_id TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS nurture_events (
+        id TEXT PRIMARY KEY,
+        consumer_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        step INTEGER NOT NULL DEFAULT 0,
+        topic TEXT NOT NULL DEFAULT '',
+        by_name TEXT NOT NULL DEFAULT '',
+        detail TEXT NOT NULL DEFAULT '',
+        at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_nurture_events_c ON nurture_events(consumer_id, at);
+    """,
+    # ── v30: HP STOP sync state, its attempt log, and manual decisions on unknown sends ──
+    # hp_sync_state: the last successful sync (UTC, Windows clock). hp_sync_log: one row per
+    # attempt. send_decisions: every person's decision on an 'unknown' send, with the evidence.
+    # Nothing here sends a text; it records what the sender knows.
+    """
+    CREATE TABLE IF NOT EXISTS hp_sync_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS hp_sync_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        attempted_at TEXT NOT NULL,
+        ok INTEGER NOT NULL CHECK (ok IN (0, 1)),
+        stops_applied INTEGER NOT NULL DEFAULT 0,
+        error TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_hp_sync_log_time ON hp_sync_log(attempted_at);
+    CREATE TABLE IF NOT EXISTS send_decisions (
+        id TEXT PRIMARY KEY,
+        subject_kind TEXT NOT NULL CHECK (subject_kind IN ('text', 'campaign_recipient')),
+        subject_id TEXT NOT NULL,
+        decision TEXT NOT NULL CHECK (decision IN ('sent', 'failed', 'unknown_closed', 'retry_approved')),
+        evidence TEXT NOT NULL DEFAULT '',
+        decided_by TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        decided_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_send_decisions_subject ON send_decisions(subject_kind, subject_id);
+    """,
+    # ── v31: interested prospects from replies. One row per phone. Nothing is sent from here. ──
+    # interest_prospects: the person who showed interest, what they asked about, the original
+    # message, and the follow-up state the operator sets. call_requested is recorded only from an
+    # explicit request; interest alone never sets it.
+    """
+    CREATE TABLE IF NOT EXISTS interest_prospects (
+        id TEXT PRIMARY KEY,
+        phone TEXT NOT NULL UNIQUE,
+        consumer_id TEXT NOT NULL DEFAULT '',
+        full_name TEXT NOT NULL DEFAULT '',
+        line TEXT NOT NULL CHECK (line IN ('aca', 'medicare', 'unknown')),
+        classification TEXT NOT NULL,
+        original_message TEXT NOT NULL,
+        first_received TEXT NOT NULL,
+        last_received TEXT NOT NULL,
+        source_key TEXT NOT NULL UNIQUE,
+        call_requested INTEGER NOT NULL DEFAULT 0 CHECK (call_requested IN (0, 1)),
+        tracking_status TEXT NOT NULL DEFAULT 'PENDIENTE_DE_LLAMADA'
+            CHECK (tracking_status IN ('PENDIENTE_DE_LLAMADA', 'LLAMADO', 'NO_CONTESTA',
+                                       'CITA_AGENDADA', 'CLIENTE', 'NO_INTERESADO')),
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_interest_prospects_status ON interest_prospects(tracking_status, line);
+    """,
 ]
 
 # The deal on a person (set_deal) and the agent's request log.

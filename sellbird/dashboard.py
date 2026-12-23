@@ -1465,7 +1465,7 @@ async def get_texting():
     """Everything the Texts and Texting screens show: whether texting is on
     and connected, the rules in force, texts waiting and recent, every
     consent record and the do-not-contact numbers."""
-    from sellbird import texting
+    from sellbird import inbound_review, texting
     try:
         state = _state()
         await state.init_db()
@@ -1476,6 +1476,8 @@ async def get_texting():
             "config_file": _resolve_config_file().name,
             "pending": [t for t in texts if t["status"] == "pending_review"][::-1],
             "texts": texts,
+            # Read-only: inbound texts from unrecognised numbers, for a person to decide.
+            "review": inbound_review.list_review(str(state.db_path)),
             "consents": await state.get_consents(),
             "blocked": await state.get_phone_blocks(),
         }
@@ -1511,7 +1513,8 @@ async def approve_text(text_id: str):
         return _refuse("That text is not waiting for approval.", 409)
     await state.log_action("text_approved", "user", {"text_id": text_id})
     config = _events_config()
-    report = await texting.send_approved(state, config) if config is not None else {}
+    report = (await texting.send_approved(state, config, sms_gate=texting.hp_sms_gate(state, config))
+              if config is not None else {})
     after = await state.get_text(text_id) or {}
     return {"success": True, "status": after.get("status"), "note": after.get("error") or "", "report": report}
 
@@ -2681,8 +2684,12 @@ async def record_prospect_meeting(prospect_id: str, request: Request):
 
 
 def _state():
+    """The dashboard's database: the request's home when one is active,
+    otherwise DB_PATH. Never a fixed path that ignores the home."""
     from sellbird.state import StateManager
-    return StateManager(db_path=str(DB_PATH))
+    from sellbird.workspace_home import _HOME
+    home = _HOME.get()
+    return StateManager(db_path=str(home.db_path) if home is not None else str(DB_PATH))
 
 
 # What a reviewer needs next to a draft to check its claims against the facts.
@@ -4644,7 +4651,7 @@ async def get_runs_api():
 WEB_DIR = (Path(__file__).resolve().parent / "web")
 
 
-TEXT_TYPES = {".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml"}
+TEXT_TYPES = {".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".html": "text/html"}
 BINARY_TYPES = {".woff2": "font/woff2", ".woff": "font/woff", ".png": "image/png"}
 
 
@@ -4725,6 +4732,11 @@ async def get_instance():
 from sellbird.inbox_routes import router as _inbox_router  # noqa: E402
 
 app.include_router(_inbox_router)
+
+
+from sellbird.crm_routes import router as _crm_router  # noqa: E402
+
+app.include_router(_crm_router)
 
 
 # ── Extensions (sellbird.extensions): their routes, after every built-in one,

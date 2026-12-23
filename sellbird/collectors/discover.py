@@ -1719,6 +1719,13 @@ async def run_discovery(
     if provider is None:
         raise ValueError(f"unknown discovery provider: {provider_key!r}")
 
+    if getattr(config.icp, "model", "business") == "consumer":
+        # A consumer ICP finds people through their own requests, never by
+        # searching businesses or directories. Nothing is searched or spent.
+        report = DiscoveryReport(provider=provider_key)
+        report.stopped = "consumer ICP: business discovery is off"
+        return report
+
     queries = queries or build_queries(config)
     if provider.needs_coordinates:
         queries = await resolve_coordinates(state, queries)
