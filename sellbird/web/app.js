@@ -6075,3 +6075,59 @@ async function dismissProposedOffer() {
   d.addEventListener('close', () => { if (_inboxPoll) { clearInterval(_inboxPoll); _inboxPoll = null; } });
   d.addEventListener('click', e => { if (e.target === d) closeInboxDialog(); });
 })();
+
+// ── Progress panel: small, fixed on the right, collapsible. Read-only. ──
+(function progressPanel() {
+  const KEY = 'sellbird.progressCollapsed';
+  const panel = document.createElement('aside');
+  panel.id = 'progress-panel';
+  if (localStorage.getItem(KEY) === '1') panel.classList.add('collapsed');
+  const head = document.createElement('button');
+  head.type = 'button';
+  head.className = 'pp-head';
+  head.textContent = 'ACA 2027 progress';
+  const body = document.createElement('div');
+  body.className = 'pp-body';
+  panel.append(head, body);
+  head.onclick = () => {
+    panel.classList.toggle('collapsed');
+    localStorage.setItem(KEY, panel.classList.contains('collapsed') ? '1' : '0');
+  };
+  document.body.appendChild(panel);
+
+  function line(text, cls) {
+    const p = document.createElement('div');
+    p.className = cls || 'pp-line';
+    p.textContent = text;
+    return p;
+  }
+
+  async function refresh() {
+    const d = await api('/api/progress');
+    body.replaceChildren();
+    if (!d) { body.append(line('Progress unavailable.')); return; }
+    if (d.missing) { body.append(line('No progress file yet.')); return; }
+    if (d.error) { body.append(line('Progress file has an error: ' + d.error, 'pp-line pp-warn')); return; }
+    const bar = document.createElement('div');
+    bar.className = 'pp-bar';
+    const fill = document.createElement('div');
+    fill.className = 'pp-fill';
+    fill.style.width = Math.min(100, d.percent_done) + '%';
+    bar.append(fill);
+    body.append(
+      line(d.percent_done + '% done'), bar,
+      line(d.done + ' done · ' + d.pending + ' pending · ' + d.blocked + ' blocked'),
+      line(d.remaining_hours + ' h left (realistic)', 'pp-big'),
+      line('Optimistic ' + d.scenarios.optimistic + ' h · Conservative ' + d.scenarios.conservative + ' h'),
+      line('Confidence: ' + d.confidence + ' · no completion date until hours are recorded'));
+    if (d.blocked_tasks.length) {
+      body.append(line('Blocked', 'pp-sub'));
+      d.blocked_tasks.forEach(t => body.append(line(t.title + ': ' + t.blocked_by, 'pp-warn')));
+    }
+    Object.entries(d.areas).forEach(([name, a]) =>
+      body.append(line(name + ': ' + a.done + ' done, ' + a.remaining_hours + ' h left', 'pp-area')));
+  }
+
+  refresh();
+  setInterval(refresh, 60000);
+})();

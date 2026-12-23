@@ -1460,6 +1460,19 @@ async def _phone_from(body: dict, state, config) -> tuple[str, str]:
     return number, prospect_id
 
 
+@app.get("/api/progress")
+async def get_progress():
+    """Project progress from a local, git-ignored file. Read-only: nothing here changes work."""
+    from sellbird import project_progress as pp
+    path = PROJECT_ROOT / "data" / "internal" / "project_progress.json"
+    if not path.exists():
+        return {"missing": True}
+    try:
+        return pp.summarise(pp.load(path))
+    except ValueError as e:
+        return {"error": str(e)}
+
+
 @app.get("/api/texting")
 async def get_texting():
     """Everything the Texts and Texting screens show: whether texting is on
