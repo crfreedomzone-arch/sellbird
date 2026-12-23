@@ -6118,6 +6118,7 @@ async function dismissProposedOffer() {
       line(d.percent_done + '% done'), bar,
       line(d.done + ' done · ' + d.pending + ' pending · ' + d.blocked + ' blocked'),
       line(d.remaining_hours + ' h left (realistic)', 'pp-big'),
+      line('of which blocked: ' + d.blocked_hours + ' h', 'pp-line pp-warn'),
       line('Optimistic ' + d.scenarios.optimistic + ' h · Conservative ' + d.scenarios.conservative + ' h'),
       line('Confidence: ' + d.confidence + ' · no completion date until hours are recorded'));
     if (d.blocked_tasks.length) {

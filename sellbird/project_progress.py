@@ -76,7 +76,10 @@ def summarise(data: dict) -> dict:
     blocked = [t for t in effective if t["status"] == "blocked"]
     total_hours = sum(t["hours"] for t in effective)
     done_hours = sum(t["hours"] for t in done)
-    remaining = sum(t["hours"] for t in pending)
+    pending_hours = sum(t["hours"] for t in pending)
+    blocked_hours = sum(t["hours"] for t in blocked)
+    # Remaining work includes blocked tasks: they still need the hours, once unblocked.
+    remaining = pending_hours + blocked_hours
 
     areas = {}
     for name in AREAS:
@@ -85,21 +88,28 @@ def summarise(data: dict) -> dict:
             "done": sum(t["status"] == "done" for t in mine),
             "pending": sum(t["status"] == "pending" for t in mine),
             "blocked": sum(t["status"] == "blocked" for t in mine),
-            "remaining_hours": round(sum(t["hours"] for t in mine if t["status"] == "pending"), 1),
+            "remaining_hours": round(sum(t["hours"] for t in mine if t["status"] in ("pending", "blocked")), 1),
+            "blocked_hours": round(sum(t["hours"] for t in mine if t["status"] == "blocked"), 1),
         }
 
-    levels = {t["confidence"] for t in pending}
+    open_tasks = pending + blocked
+    levels = {t["confidence"] for t in open_tasks}
     confidence = "low" if "low" in levels else "medium" if "medium" in levels else "high"
-    if not pending:
+    if not open_tasks:
         confidence = "high"
 
     return {
         "percent_done": round(100 * done_hours / total_hours, 1) if total_hours else 0.0,
         "done": len(done), "pending": len(pending), "blocked": len(blocked),
         "remaining_hours": round(remaining, 1),
+        "pending_hours": round(pending_hours, 1),
+        "blocked_hours": round(blocked_hours, 1),
+        "waiting_note": "Waiting time (approvals, provider replies) is not counted as work hours. "
+                        "A blocked task counts only the work it needs after it is unblocked.",
         "scenarios": {k: round(remaining * m, 1) for k, m in SCENARIOS.items()},
-        "blocked_tasks": [{"id": t["id"], "title": t["title"], "blocked_by": t.get("blocked_by", ""),
-                           "unblock": t.get("unblock", "")} for t in blocked],
+        "blocked_tasks": [{"id": t["id"], "title": t["title"], "hours": t["hours"],
+                           "blocked_by": t.get("blocked_by", ""), "unblock": t.get("unblock", "")}
+                          for t in blocked],
         "areas": areas,
         "confidence": confidence,
         "completion_date": None,        # needs real hours worked; none are recorded here
