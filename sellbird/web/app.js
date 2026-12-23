@@ -6132,3 +6132,100 @@ async function dismissProposedOffer() {
   refresh();
   setInterval(refresh, 60000);
 })();
+
+// EXECUTION CONTROL CENTER: a global progress bar and a collapsible side panel with
+// progress, hours, modules, tasks, audits, tests, dependencies and history. Read only;
+// every figure comes from /api/control-center, and a missing source is shown as missing.
+(function executionControlCenter() {
+  function node(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+  function mount() {
+    if (document.getElementById('cc-root')) return;
+    const root = node('aside', 'cc');
+    root.id = 'cc-root';
+    const bar = node('div', 'cc-global');
+    bar.setAttribute('role', 'progressbar');
+    bar.setAttribute('aria-label', 'Project completion');
+    const fill = node('div', 'cc-global-fill');
+    fill.id = 'cc-global-fill';
+    bar.append(fill);
+    const label = node('span', 'cc-global-label', 'Execution: loading…');
+    label.id = 'cc-global-label';
+    const toggle = node('button', 'cc-toggle', 'Control center');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-expanded', 'false');
+    const body = node('div', 'cc-body');
+    body.id = 'cc-body';
+    body.hidden = true;
+    toggle.addEventListener('click', () => {
+      body.hidden = !body.hidden;
+      toggle.setAttribute('aria-expanded', String(!body.hidden));
+    });
+    root.append(bar, label, toggle, body);
+    document.body.append(root);
+  }
+  function section(title, rows) {
+    const wrap = node('section', 'cc-sec');
+    wrap.append(node('h3', 'cc-h', title));
+    if (!rows.length) rows = ['No data recorded.'];
+    rows.forEach(r => wrap.append(node('p', 'cc-line', r)));
+    return wrap;
+  }
+  function render(d) {
+    const p = d.progress || {};
+    const s = p.summary;
+    const pct = s ? s.percent_done : 0;
+    document.getElementById('cc-global-fill').style.width = Math.min(100, pct) + '%';
+    document.getElementById('cc-global-label').textContent = s
+      ? pct + '% done · ' + s.remaining_hours + ' h left (realistic)'
+      : (p.error ? 'Tracking file has an error' : 'No tracking file yet');
+    const body = document.getElementById('cc-body');
+    body.replaceChildren();
+    if (s) {
+      body.append(section('Hours left', [
+        'Optimistic ' + s.scenarios.optimistic + ' h · Realistic ' + s.scenarios.realistic +
+          ' h · Conservative ' + s.scenarios.conservative + ' h',
+        'Pending ' + s.pending_hours + ' h · Blocked ' + s.blocked_hours + ' h (kept separate)',
+        'Confidence: ' + s.confidence + ' · updated ' + (s.updated || 'unknown')]));
+      const mods = Object.entries(s.areas).map(([name, a]) =>
+        name + ': ' + a.done + ' done, ' + a.pending + ' pending, ' + a.blocked + ' blocked, ' + a.remaining_hours + ' h');
+      body.append(section('Modules', mods));
+    } else {
+      body.append(section('Hours and modules', [p.note || p.error || 'No tracking data.']));
+    }
+    const task = t => t ? t.id + ' · ' + t.title + ' (' + t.hours + ' h)' : 'not recorded';
+    body.append(section('Tasks', [
+      'Current: ' + task(p.current), 'Last completed: ' + task(p.last_done), 'Next: ' + task(p.next)]));
+    const audits = (d.audits && d.audits.audits) || [];
+    body.append(section('Audits (ChatGPT)', audits.length
+      ? audits.map(a => a.id + ' · ' + (a.verdict === 'reviewed' ? 'reviewed' : 'awaiting review') + ' · approved: no')
+      : ['No audit packages yet.']));
+    const t = d.tests || {};
+    body.append(section('Tests', [t.missing ? (t.note || 'No test run recorded.') : t.summary]
+      .concat(t.failed && t.failed.length ? ['Failed: ' + t.failed.join(', ')] : [])));
+    body.append(section('External dependencies', (p.external || []).map(e =>
+      e.id + ' · ' + e.title + (e.blocked_by ? ' · waiting for: ' + e.blocked_by : ''))));
+    const h = d.history || {};
+    body.append(section('Recent changes', (h.recent || []).slice(0, 10).map(c =>
+      c.date + ' · ' + c.commit + ' · ' + c.subject)));
+    body.append(section('Branches', (h.branches || []).slice(0, 8).map(b =>
+      b.branch + ' @ ' + b.commit + ' (' + b.date + ')')));
+  }
+  async function refresh() {
+    const d = await api('/api/control-center');
+    if (!d) return;
+    if (d.error) {
+      document.getElementById('cc-global-label').textContent = 'Control center unavailable: ' + d.error;
+      return;
+    }
+    render(d);
+  }
+  mount();
+  refresh();
+  setInterval(refresh, 60000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+})();

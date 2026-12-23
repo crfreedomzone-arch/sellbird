@@ -1460,6 +1460,17 @@ async def _phone_from(body: dict, state, config) -> tuple[str, str]:
     return number, prospect_id
 
 
+@app.get("/api/control-center")
+async def get_control_center():
+    """EXECUTION CONTROL CENTER: progress, audits, test runs and history, read only.
+    Every figure has a source; a missing source is reported as missing."""
+    from sellbird import control_center
+    try:
+        return control_center.build(PROJECT_ROOT)
+    except Exception as e:
+        return {"error": str(e)}
+
+
 @app.get("/api/progress")
 async def get_progress():
     """Project progress from a local, git-ignored file. Read-only: nothing here changes work."""
