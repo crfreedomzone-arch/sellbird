@@ -9,7 +9,7 @@ from sellbird import consent
 
 STOP_CASES = [
     "STOP", "Stop.", "stop please", "STOP por favor", "STOP now", "stop, no more texts",
-    "BAJA, gracias", "¡BAJA!", "STOP ahora", "no más mensajes",
+    "BAJA, gracias", "¡BAJA!", "STOP, ayuda", "STOP ahora", "no más mensajes",
     "No mas!!!", "dar de baja", "opt out", "Opt out, thanks", "unsubscribe me", "Please stop",
 ]
 
