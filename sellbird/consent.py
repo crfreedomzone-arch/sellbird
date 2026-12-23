@@ -107,14 +107,36 @@ _STOP_WORDS_FOLDED = frozenset(_fold(w) for w in STOP_WORDS)
 _STOP_PHRASES_FOLDED = frozenset(_fold(p) for p in STOP_PHRASES)
 
 
-def is_stop(text: str) -> bool:
-    """Is this whole inbound text an opt-out? "STOP", "Stop.", "¡BAJA!", "no más", "No mas!!!".
+# What may follow an opt-out word and still be an opt-out: politeness or a plain
+# "no more", and nothing else. "STOP por favor", "stop, no more texts", "BAJA, gracias"
+# are opt-outs; "Stop by our office" and "baja la temperatura" are not.
+_STOP_TAILS = frozenset(_fold(t) for t in (
+    "", "please", "pls", "plz", "now", "ahora", "ya", "thanks", "thank you", "gracias",
+    "por favor", "por favor ya", "ya no", "no more", "no more texts", "no more messages",
+    "no more calls", "no mas", "no mas mensajes", "no mas llamadas",
+))
 
-    The whole message must match, after case, accents, outer spaces and outer
-    punctuation are ignored. Inner text is compared as written, so "Stop by our
-    office", "baja la temperatura" or "Me doy de baja del gimnasio" are not opt-outs."""
-    cleaned = _EDGE_PUNCTUATION.sub("", _fold(str(text or "")))
-    return cleaned in _STOP_WORDS_FOLDED or cleaned in _STOP_PHRASES_FOLDED
+
+def _tokens(text: str) -> tuple:
+    return tuple(re.findall(r"[a-z0-9]+", _fold(text)))
+
+
+_STOP_HEADS = tuple(sorted({_tokens(w) for w in STOP_WORDS} | {_tokens(p) for p in STOP_PHRASES} - {()},
+                           key=len, reverse=True))
+
+
+def is_stop(text: str) -> bool:
+    """Is this inbound text an opt-out? "STOP", "Stop.", "¡BAJA!", "STOP por favor", "no más".
+
+    An opt-out word (or phrase) must come first, and only a politeness or a plain
+    "no more" may follow it. Accents, case and punctuation are ignored. So "Stop by
+    our office", "End of the month", "baja la temperatura" and "Me doy de baja del
+    gimnasio" are not opt-outs, while a stop with please, now or thanks is."""
+    words = _tokens(str(text or ""))
+    for head in _STOP_HEADS:
+        if words[:len(head)] == head and " ".join(words[len(head):]) in _STOP_TAILS:
+            return True
+    return False
 
 
 def _clock(value, fallback: time) -> time:
