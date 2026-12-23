@@ -43,6 +43,8 @@ NO_NUMBER = "no_number"
 OPTED_OUT = "opted_out"
 DO_NOT_CONTACT = "do_not_contact"
 NO_CONSENT = "no_consent"
+# Who may stand in for the person's own yes: nobody on this list.
+CLINIC_SOURCES = frozenset({"clinic", "clinica", "clínica", "office", "oficina"})
 QUIET_HOURS = "quiet_hours"
 
 
@@ -201,6 +203,11 @@ async def check(state, config, *, channel: str, phone: str, prospect_id: str = "
             return Decision(False, NO_CONSENT, f"there is no stored yes to {what}s from this number, "
                                                f"and Sellbird never sends a first {what} without one")
         return Decision(False, NO_CONSENT, f"they took back their yes to {what}s")
+    if str(consent.get("source", "")).strip().lower() in CLINIC_SOURCES:
+        # A clinic or office can authorise a list; it cannot give the person's yes.
+        what = "texts" if channel == "sms" else "calls"
+        return Decision(False, NO_CONSENT, f"this yes came from a clinic or office, not from the person; "
+                                           f"they must agree to {what} themselves")
 
     moment = now or datetime.now(timezone.utc)
     if in_quiet_hours(config, moment, zone or operator_timezone(config)):
