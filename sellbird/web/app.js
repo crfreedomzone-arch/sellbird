@@ -4734,10 +4734,17 @@ async function loadTexts() {
       '<div class="tb draft">' + escHtml(t.body) + '</div></div>' +
     '<div class="row-acts"><button class="btn btn-primary btn-sm" onclick="textAct(' + jsq(t.id) + ',\'approve\')">Approve</button>' +
       '<button class="btn btn-secondary btn-sm" onclick="textAct(' + jsq(t.id) + ',\'reject\')">Reject</button>' + onlyYou() + '</div></div>').join('');
-  const tone = {sent: 'good', received: 'acc', approved: 'wait', blocked: 'bad', failed: 'bad'};
+  const tone = {sent: 'good', received: 'acc', approved: 'wait', blocked: 'bad', failed: 'bad', review: 'wait'};
   const word = {sent: 'Sent', received: 'Received', approved: 'Approved, waiting', blocked: 'Held', failed: 'Failed',
-                rejected: 'Rejected', cancelled: 'Cancelled', sending: 'Sending'};
-  const rest = (d.texts || []).filter(t => t.status !== 'pending_review').map(t =>
+                rejected: 'Rejected', cancelled: 'Cancelled', sending: 'Sending', review: 'Needs review'};
+  const review = (d.review || []).map(t =>
+    '<div class="row"><span class="time">' + relTime(t.received) + '</span>' +
+    '<div class="grow"><p class="t">From ' + escHtml(t.phone) + '</p>' +
+      '<p class="s">' + escHtml(t.body) + '</p>' +
+      '<p class="s" style="color:var(--wait)">' + escHtml(t.reason) + '.' +
+      (t.possible_stop ? ' Possible STOP: not a block until someone decides.' : '') + '</p></div>' +
+    '<span class="tag wait">' + (t.possible_stop ? 'Possible STOP' : 'Needs review') + '</span></div>').join('');
+  const rest = (d.texts || []).filter(t => t.status !== 'pending_review' && t.status !== 'review').map(t =>
     '<div class="row"><span class="time">' + relTime(t.sent_at || t.created_at) + '</span>' +
     '<div class="grow"><p class="t">' + (t.direction === 'in' ? 'From ' : 'To ') + textWho(t) + '</p>' +
       '<p class="s">' + escHtml(t.body) + '</p>' +
@@ -4748,6 +4755,10 @@ async function loadTexts() {
       (pending || '<div class="row"><div class="grow"><p class="t">Nothing to approve</p>' +
         '<p class="s">A text you or your agent drafts shows up here first.</p></div></div>') +
       '<p class="w-f">Your agent can draft a text. Only you can approve one.</p></div></section>' +
+    '<section class="sec"><h2>Needs a human decision</h2><div class="w">' +
+      (review || '<div class="row"><div class="grow"><p class="t">Nothing to review</p>' +
+        '<p class="s">Texts from numbers Sellbird could not recognise wait here.</p></div></div>') +
+      '<p class="w-f">Nothing here is blocked or matched to a contact. A possible STOP is a request to decide, not a confirmed opt-out.</p></div></section>' +
     '<section class="sec"><h2>Recent</h2><div class="w">' +
       (rest || '<div class="row"><div class="grow"><p class="t">No texts yet</p>' +
         '<p class="s">Texts in and out are listed here.</p></div></div>') + '</div></section></div>';

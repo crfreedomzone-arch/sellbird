@@ -1219,6 +1219,18 @@ def cmd_leads(args):
     print()
 
 
+def cmd_review_texts(args):
+    """Read-only: inbound texts from numbers Sellbird could not recognise, kept for a person to decide."""
+    from sellbird import inbound_review
+    from sellbird.state import StateManager
+
+    state = StateManager()
+    rows = inbound_review.list_review(str(state.db_path), since=args.since, until=args.until,
+                                      only_possible_stop=args.stop, limit=args.limit)
+    print()
+    print(inbound_review.format_rows(rows))
+
+
 def cmd_mentions(args):
     """Brand mentions: list what was found, watch a term, or check now."""
     from sellbird import mentions
@@ -1554,6 +1566,13 @@ def main():
     sub.add_argument("--source", default="form", choices=["form", "call", "text", "mention", "referral", "other"])
     sub.add_argument("--limit", type=int, default=50)
     sub.set_defaults(func=cmd_leads)
+
+    sub = subparsers.add_parser("review-texts", help="Read-only: inbound texts from unrecognised numbers, kept for review (never a block)")
+    sub.add_argument("--since", default="", help="First day to show, YYYY-MM-DD")
+    sub.add_argument("--until", default="", help="Last day to show, YYYY-MM-DD")
+    sub.add_argument("--stop", action="store_true", help="Only possible STOP messages")
+    sub.add_argument("--limit", type=int, default=200)
+    sub.set_defaults(func=cmd_review_texts)
 
     sub = subparsers.add_parser("mentions", help="Brand mentions: what was found; 'watch TERM' adds a term; 'check' searches now")
     sub.add_argument("mention_action", nargs="?", default="list", choices=["list", "watch", "check"])

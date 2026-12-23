@@ -679,6 +679,24 @@ MIGRATIONS: list[str] = [
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, approved_at TIMESTAMP, posted_at TIMESTAMP);
     CREATE INDEX IF NOT EXISTS idx_social_posts_status ON social_posts(status, created_at);
     """,
+    # ── v24: HP STOP sync state and its attempt log. Nothing here sends a text. ──
+    # Only the two tables the texting path reads (hp_sync_store). Taken from the
+    # review branch; its later migrations (consumers, campaigns, decisions) are left out.
+    """
+    CREATE TABLE IF NOT EXISTS hp_sync_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS hp_sync_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        attempted_at TEXT NOT NULL,
+        ok INTEGER NOT NULL CHECK (ok IN (0, 1)),
+        stops_applied INTEGER NOT NULL DEFAULT 0,
+        error TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_hp_sync_log_time ON hp_sync_log(attempted_at);
+    """,
 ]
 
 # The deal on a person (set_deal) and the agent's request log.

@@ -19,11 +19,14 @@ the number out at once and cancels anything queued for it.
 
 from __future__ import annotations
 
+import hashlib
+
 import logging
 from datetime import datetime, timedelta, timezone
 
 from sellbird import consent
 from sellbird.integrations.twilio import TwilioClient, TwilioError, connection_problem
+from sellbird.eztexting import EzTextingError
 
 logger = logging.getLogger("sellbird.texting")
 
@@ -34,6 +37,62 @@ LAST_POLL_KEY = "texting_last_poll"
 
 def texting_on(config) -> bool:
     return bool(getattr(getattr(config, "texting", None), "enabled", False))
+
+
+def sms_client():
+    """EZ Texting when its keys are in .env (the official provider), else Twilio, else None."""
+    from sellbird.eztexting import EzTextingClient
+    return EzTextingClient.from_env() or TwilioClient.from_env()
+
+
+HP_SYNC_URL_ENV = "SELLBIRD_HP_SYNC_URL"
+HP_SYNC_TOKEN_ENV = "SYNC_TOKEN"
+_HP_GATES: dict = {}  # one STOP gate per database, for the life of the process
+
+
+class _HoldEverything:
+    """Used when the HP cannot be reached or is not configured: no SMS goes out."""
+
+    def __init__(self, reason: str):
+        self._reason = reason
+
+    def check(self, phone, now=None):
+        from sellbird.sms_gate import Decision
+        return Decision(False, "hp_unavailable", self._reason)
+
+
+def hp_sms_gate(state, config):
+    """The STOP gate for SMS sends, built once per database.
+
+    Fails closed: without a sync URL and token, or with an address the client
+    refuses, every text is held. A STOP is saved in the Sellbird database before
+    the HP is told it was applied."""
+    key = str(getattr(state, "db_path", "") or "")
+    if key in _HP_GATES:
+        return _HP_GATES[key]
+    import os
+    from sellbird.sms_gate import SmsGate
+    from sellbird.sms_stop_adapter import make_apply_stop
+    from sellbird.sync_client import HpSyncClient
+    url = os.environ.get(HP_SYNC_URL_ENV, "").strip()
+    token = os.environ.get(HP_SYNC_TOKEN_ENV, "").strip()
+    if not url or not token:
+        gate = _HoldEverything("HP sync is not configured; SMS held")
+    else:
+        try:
+            client = HpSyncClient(url, token)
+        except ValueError:
+            gate = _HoldEverything("HP sync address or token refused; SMS held")
+        else:
+            country = str(getattr(getattr(config, "texting", None), "default_country_code", "1") or "1")
+            from sellbird.hp_sync_store import HpSyncStore
+            journal = HpSyncStore(key) if key else None
+            restored = journal.last_success() if journal is not None else None
+            from sellbird.sms_stop_adapter import make_is_blocked
+            gate = SmsGate(client, make_apply_stop(key, country), journal=journal, last_success=restored,
+                           is_blocked=make_is_blocked(key, country))
+    _HP_GATES[key] = gate
+    return gate
 
 
 def status(config, env=None) -> dict:
@@ -85,7 +144,8 @@ async def draft(state, config, *, prospect_id: str = "", phone: str = "", body: 
 
 
 async def send_approved(state, config, *, client: TwilioClient | None = None,
-                        now: datetime | None = None, limit: int = 25) -> dict:
+                        now: datetime | None = None, limit: int = 25,
+                        sms_gate=None) -> dict:
     """Send every approved text the gate allows right now.
 
     Held back (and left approved) during quiet hours; marked ``blocked`` with
@@ -96,7 +156,7 @@ async def send_approved(state, config, *, client: TwilioClient | None = None,
     due = await state.get_texts(status="approved", limit=limit)
     if not due:
         return report
-    client = client or TwilioClient.from_env()
+    client = client or sms_client()
     if client is None:
         report["waiting"] = len(due)
         return report
@@ -112,6 +172,18 @@ async def send_approved(state, config, *, client: TwilioClient | None = None,
                 await state.update_text(item["id"], status="blocked", error=decision.reason)
                 await state.log_action("text_blocked", "main", {"text_id": item["id"], "code": decision.code})
             continue
+        # The HP's STOP gate (optional). A STOP is final; an unreachable HP only holds the text.
+        if sms_gate is not None:
+            hp = sms_gate.check(item["phone"], now)
+            if not hp.allowed:
+                if hp.code == "stop_received":
+                    report["blocked"] += 1
+                    await state.update_text(item["id"], status="blocked", error=hp.reason)
+                    await state.log_action("text_blocked", "main", {"text_id": item["id"], "code": hp.code})
+                else:
+                    report["waiting"] += 1
+                    await state.update_text(item["id"], error=hp.reason)
+                continue
         # Claim it first: a crash after Twilio accepted must not send it twice.
         if not await state.claim_text(item["id"]):
             continue
@@ -121,14 +193,43 @@ async def send_approved(state, config, *, client: TwilioClient | None = None,
         try:
             result = await client.send(item["phone"], body)
         except TwilioError as e:
-            report["failed"] += 1
-            await state.update_text(item["id"], status="failed", error=str(e)[:300])
+            if e.definitive:
+                # Twilio refused before sending: safe to retry after the cause is fixed.
+                report["failed"] += 1
+                await state.update_text(item["id"], status="failed", error=str(e)[:300])
+            else:
+                # Ambiguous (timeout, dropped connection, 5xx): it may have gone out. Never resent automatically.
+                report["unknown"] = report.get("unknown", 0) + 1
+                await state.update_text(item["id"], status="unknown", error=str(e)[:300])
+            continue
+        except EzTextingError as e:
+            if e.definitive:
+                # The provider refused before sending: safe to retry after the cause is fixed.
+                report["failed"] += 1
+                await state.update_text(item["id"], status="failed", error=str(e)[:300])
+            else:
+                # Ambiguous (timeout, 429, 5xx): it may have gone out. Never resent automatically.
+                report["unknown"] = report.get("unknown", 0) + 1
+                await state.update_text(item["id"], status="unknown", error=str(e)[:300])
+            continue
+        except Exception as e:  # unexpected: the outcome is unknown, so it is not retried
+            report["unknown"] = report.get("unknown", 0) + 1
+            await state.update_text(item["id"], status="unknown", error=f"unexpected: {type(e).__name__}"[:300])
             continue
         report["sent"] += 1
         await state.update_text(item["id"], status="sent", body=body, provider_sid=result["sid"], error="",
                                 sent_at=datetime.now(timezone.utc).replace(tzinfo=None).isoformat())
         await state.log_action("text_sent", "sender", {"text_id": item["id"], "prospect_id": item["prospect_id"]})
     return report
+
+
+def _inbound_key(m: dict) -> str:
+    """The dedupe key of an inbound text: Twilio's sid. If Twilio ever sends none, a
+    stable hash of sender, time and body, so the same message is still recognised."""
+    if m.get("sid"):
+        return str(m["sid"])
+    raw = f"{m.get('from', '')}|{m.get('at', '')}|{m.get('body', '')}"
+    return "noid:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 async def read_inbound(state, config, *, client: TwilioClient | None = None) -> dict:
@@ -138,7 +239,7 @@ async def read_inbound(state, config, *, client: TwilioClient | None = None) -> 
     report = {"received": 0, "opted_out": 0}
     if not texting_on(config):
         return report
-    client = client or TwilioClient.from_env()
+    client = client or sms_client()
     if client is None:
         return report
     last = await state.get_setting(LAST_POLL_KEY)
@@ -153,13 +254,24 @@ async def read_inbound(state, config, *, client: TwilioClient | None = None) -> 
         return report
     country = getattr(getattr(config, "texting", None), "default_country_code", "1")
     for m in messages:
+        key = _inbound_key(m)
+        if await state.text_exists(key):
+            continue
         number = consent.normalise_phone(m["from"], country)
-        if not number or not m["sid"] or await state.text_exists(m["sid"]):
+        if not number:
+            # Kept for a person to review, never matched to a contact or blocked here.
+            # status "review" is never picked up by the sender, which only sends "approved".
+            text_id = await state.add_text(phone=str(m.get("from") or ""), direction="in",
+                                           body=m["body"][:1600], status="review", provider_sid=key,
+                                           created_at=m["at"])
+            reason = "possible STOP: unrecognised number, needs a human decision" \
+                if consent.is_stop(m["body"]) else "unrecognised number: needs a human decision"
+            await state.update_text(text_id, error=reason)
+            report["review"] = report.get("review", 0) + 1
             continue
         person_id = await state.prospect_id_for_phone(number)
-        await state.add_text(prospect_id=person_id, phone=number, direction="in", body=m["body"][:1600],
-                             status="received", provider_sid=m["sid"], created_at=m["at"])
-        report["received"] += 1
+        # The effects come first and the stored text last: that row is the marker that
+        # makes a retry skip this message, so a failure part-way never loses a STOP.
         if consent.is_stop(m["body"]):
             await state.block_phone(number, reason="opted_out", source="reply STOP")
             for channel in consent.CHANNELS:
@@ -173,6 +285,9 @@ async def read_inbound(state, config, *, client: TwilioClient | None = None) -> 
             await state.add_consent(phone=number, channel="sms", status="granted", prospect_id=person_id,
                                     source="inbound_text", evidence="They texted first: " + m["body"][:160],
                                     recorded_by="sellbird")
+        await state.add_text(prospect_id=person_id, phone=number, direction="in", body=m["body"][:1600],
+                             status="received", provider_sid=key, created_at=m["at"])
+        report["received"] += 1
     await state.set_setting(LAST_POLL_KEY, datetime.now(timezone.utc).replace(tzinfo=None).isoformat())
     return report
 
@@ -182,5 +297,5 @@ async def tick(state, config) -> dict:
     if not texting_on(config):
         return {}
     inbound = await read_inbound(state, config)
-    outbound = await send_approved(state, config)
+    outbound = await send_approved(state, config, sms_gate=hp_sms_gate(state, config))
     return {**inbound, **outbound}

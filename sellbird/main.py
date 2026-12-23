@@ -309,6 +309,13 @@ async def heartbeat(stop_event: asyncio.Event | None = None):
     await state.init_db()
     logger.info("Database initialized.")
 
+    # Sends cut off by a previous stop become unknown or waiting, before any send can run.
+    # Nothing is resent here.
+    from sellbird.send_recovery import recover_interrupted
+    recovered = await recover_interrupted(state)
+    if any(recovered.values()):
+        logger.warning(f"Startup recovery: {recovered}. Nothing was resent.")
+
     # Import agents here to avoid circular imports
     from sellbird.agents.scout import Scout
     from sellbird.agents.writer import Writer
